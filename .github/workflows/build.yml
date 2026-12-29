@@ -1,0 +1,633 @@
+name: ER Brand Savings APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Generate Android project
+        shell: bash
+        run: |
+          mkdir -p app/src/main/java/com/erbrand/savings
+          mkdir -p app/src/main/res/values app/src/main/res/drawable
+
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp" android:height="48dp"
+              android:viewportWidth="48" android:viewportHeight="48">
+              <path android:fillColor="#15945B" android:pathData="M24,2a22,22 0,1 0,0.1 0z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M12,15h11v4h-7v3h6v4h-6v3h7v4H12z M26,15h7q4,0 4,5q0,3 -2,4l3,9h-4l-3,-8h-1v8h-4z M30,19v3h2q2,0 1,-2l-1,-1z"/>
+          </vector>
+          EOF
+
+          cat > settings.gradle.kts <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ERBrandSavings"
+          include(":app")
+          EOF
+
+          cat > build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application") version "8.7.2" apply false
+              id("org.jetbrains.kotlin.android") version "2.1.10" apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF
+
+          cat > app/build.gradle.kts <<'EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.erbrand.savings"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.erbrand.savings"
+                  minSdk = 23
+                  targetSdk = 35
+                  versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
+                  versionName = "2.0"
+              }
+              signingConfigs {
+                  create("er") {
+                      storeFile = rootProject.file("er.jks")
+                      storePassword = System.getenv("KEY_PASSWORD")
+                      keyAlias = "er"
+                      keyPassword = System.getenv("KEY_PASSWORD")
+                  }
+              }
+              buildTypes {
+                  getByName("release") { signingConfig = signingConfigs.getByName("er") }
+              }
+              lint { checkReleaseBuilds = false }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#15945B</item>
+                  <item name="android:statusBarColor">#10231A</item>
+                  <item name="android:navigationBarColor">#10231A</item>
+                  <item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+              <application
+                  android:icon="@drawable/ic_launcher"
+                  android:theme="@style/AppTheme"
+                  android:label="ER Brand Savings"
+                  android:allowBackup="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".Reminder" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                      </intent-filter>
+                  </receiver>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/erbrand/savings/Reminder.kt <<'EOF'
+          package com.erbrand.savings
+
+          import android.app.*
+          import android.content.*
+          import android.os.Build
+          import java.util.Calendar
+
+          class Reminder : BroadcastReceiver() {
+              override fun onReceive(c: Context, i: Intent) {
+                  if (i.action != null) { schedule(c); return }
+                  val nm = c.getSystemService(NotificationManager::class.java)
+                  val b = if (Build.VERSION.SDK_INT >= 26) {
+                      nm.createNotificationChannel(NotificationChannel(
+                          "daily", "Daily reminder", NotificationManager.IMPORTANCE_DEFAULT))
+                      Notification.Builder(c, "daily")
+                  } else Notification.Builder(c)
+                  val open = PendingIntent.getActivity(c, 1,
+                      Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+                  nm.notify(1, b.setSmallIcon(R.drawable.ic_launcher)
+                      .setContentTitle("ER Brand Savings")
+                      .setContentText("আজকের জমা দিতে ভুলবেন না")
+                      .setContentIntent(open).setAutoCancel(true).build())
+              }
+
+              companion object {
+                  fun schedule(c: Context) {
+                      val min = c.getSharedPreferences("ER_SAVINGS", 0).getInt("remind", -1)
+                      val am = c.getSystemService(AlarmManager::class.java)
+                      val pi = PendingIntent.getBroadcast(c, 0,
+                          Intent(c, Reminder::class.java), PendingIntent.FLAG_IMMUTABLE)
+                      am.cancel(pi)
+                      if (min < 0) return
+                      val t = Calendar.getInstance().apply {
+                          set(Calendar.HOUR_OF_DAY, min / 60)
+                          set(Calendar.MINUTE, min % 60)
+                          set(Calendar.SECOND, 0)
+                          if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DATE, 1)
+                      }
+                      am.setInexactRepeating(AlarmManager.RTC_WAKEUP, t.timeInMillis,
+                          AlarmManager.INTERVAL_DAY, pi)
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/erbrand/savings/MainActivity.kt <<'EOF'
+          package com.erbrand.savings
+
+          import android.app.*
+          import android.content.Intent
+          import android.os.*
+          import android.text.InputType
+          import android.view.View
+          import org.json.*
+          import java.security.MessageDigest
+          import android.graphics.Color
+          import android.widget.*
+          import java.text.SimpleDateFormat
+          import java.util.*
+
+          class MainActivity : Activity() {
+              private val prefs by lazy {
+                  getSharedPreferences("ER_SAVINGS", MODE_PRIVATE)
+              }
+              private var scroller: ScrollView? = null
+              private var challenge = "My Savings"
+              private var currency = "BDT"
+              private var dark = false
+              private var bangla = true
+              private var picking = false
+
+              private fun deposits(): MutableSet<String> =
+                  prefs.getStringSet("deposits_$challenge", emptySet())!!.toMutableSet()
+
+              private fun order(): MutableList<String> =
+                  prefs.getString("order_$challenge", "")!!
+                      .split(",").filter { it.isNotEmpty() }.toMutableList()
+
+              private fun challenges(): MutableSet<String> =
+                  prefs.getStringSet("challenges", emptySet())!!.toMutableSet()
+                      .apply { add("My Savings"); add(challenge) }
+
+              private fun money(n: Int) = "$currency $n"
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun label(en: String, bn: String) =
+                  if (bangla) bn else en
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  challenge = prefs.getString("challenge", "My Savings") ?: "My Savings"
+                  currency = prefs.getString("currency", "BDT") ?: "BDT"
+                  dark = prefs.getBoolean("dark", false)
+                  bangla = prefs.getBoolean("bangla", true)
+                  if (prefs.contains("pin")) showLock() else showHome()
+              }
+
+              private fun openChallenge(name: String) {
+                  val all = challenges().apply { add(name) }
+                  challenge = name
+                  scroller = null
+                  prefs.edit().putStringSet("challenges", all)
+                      .putString("challenge", name).apply()
+                  showHome()
+              }
+
+              private fun button(s: String, action: () -> Unit): Button =
+                  Button(this).apply {
+                      text = s
+                      setOnClickListener { action() }
+                  }
+
+              private fun showHome() {
+                  val oldY = scroller?.scrollY ?: 0
+                  val scroll = ScrollView(this)
+                  scroller = scroll
+                  val textColor = if (dark) Color.WHITE else Color.BLACK
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(12), dp(12), dp(12), dp(12))
+                  }
+                  scroll.setBackgroundColor(
+                      if (dark) Color.rgb(22,30,27) else Color.rgb(245,249,246)
+                  )
+                  scroll.addView(root)
+                  setContentView(scroll)
+
+                  root.addView(TextView(this).apply {
+                      text = "ER BRAND SAVINGS"
+                      textSize = 25f
+                      setTextColor(if (dark) Color.WHITE else Color.rgb(20,90,55))
+                      setPadding(dp(8), dp(12), dp(8), dp(12))
+                  })
+
+                  val data = deposits()
+                  val saved = data.sumOf { it.toIntOrNull() ?: 0 }
+
+                  root.addView(TextView(this).apply {
+                      text = "${label("Challenge","চ্যালেঞ্জ")}: $challenge\n" +
+                          "${label("Total Saved","মোট জমা")}: ${money(saved)}\n" +
+                          "${label("Remaining","বাকি")}: ${money(66795 - saved)}\n" +
+                          "${label("Deposits","জমা সংখ্যা")}: ${data.size} / 365\n" +
+                          "${label("Progress","অগ্রগতি")}: ${data.size * 100 / 365}%"
+                      textSize = 18f
+                      setTextColor(textColor)
+                      setPadding(dp(8), dp(8), dp(8), dp(8))
+                  })
+
+                  root.addView(button(label("Create Challenge","নতুন চ্যালেঞ্জ")) {
+                      val input = EditText(this)
+                      input.hint = label("Challenge name","চ্যালেঞ্জের নাম")
+                      AlertDialog.Builder(this)
+                          .setTitle(label("New Challenge","নতুন চ্যালেঞ্জ"))
+                          .setView(input)
+                          .setPositiveButton(label("Create","তৈরি করুন")) { _, _ ->
+                              val name = input.text.toString().trim()
+                              if (name.isNotEmpty()) openChallenge(name)
+                          }
+                          .setNegativeButton(label("Cancel","বাতিল"), null)
+                          .show()
+                  })
+
+                  root.addView(button(label("Switch Challenge","চ্যালেঞ্জ বদলান")) {
+                      val names = challenges().sorted().toTypedArray()
+                      AlertDialog.Builder(this)
+                          .setItems(names) { _, i -> openChallenge(names[i]) }
+                          .show()
+                  })
+
+                  root.addView(button("Currency: $currency") {
+                      val choices = arrayOf("BDT","USD","EUR","GBP","INR","SAR")
+                      AlertDialog.Builder(this)
+                          .setItems(choices) { _, which ->
+                              currency = choices[which]
+                              prefs.edit().putString("currency", currency).apply()
+                              showHome()
+                          }.show()
+                  })
+
+                  root.addView(button(label("Language: বাংলা","ভাষা: English")) {
+                      bangla = !bangla
+                      prefs.edit().putBoolean("bangla", bangla).apply()
+                      showHome()
+                  })
+
+                  root.addView(button(label("Light / Dark Mode","থিম পরিবর্তন")) {
+                      dark = !dark
+                      prefs.edit().putBoolean("dark", dark).apply()
+                      showHome()
+                  })
+
+                  root.addView(button(label("History & Reports","জমার ইতিহাস")) {
+                      showHistory()
+                  })
+
+                  root.addView(button(label("Undo Last Deposit","শেষ জমা বাতিল")) {
+                      undo()
+                  })
+
+                  root.addView(button(label("Random Number","আজ কত জমাব?")) {
+                      val left = (1..365).filter { it.toString() !in deposits() }
+                      if (left.isEmpty()) toast(label("Completed!","সব জমা হয়ে গেছে!"))
+                      else deposit(left.random())
+                  })
+                  root.addView(button(label("Monthly Chart","মাসিক চার্ট")) { chart() })
+                  root.addView(button(label("Daily Reminder","প্রতিদিনের রিমাইন্ডার")) { reminder() })
+                  root.addView(button(label("Rename / Delete","নাম বদল / মুছুন")) { manage() })
+                  root.addView(button(label("PIN Lock","পিন লক")) { setPin() })
+                  root.addView(button(label("Backup","ব্যাকআপ")) { pick(Intent.ACTION_CREATE_DOCUMENT, 1) })
+                  root.addView(button(label("Restore","রিস্টোর")) { pick(Intent.ACTION_OPEN_DOCUMENT, 2) })
+                  root.addView(TextView(this).apply {
+                      text = label("Choose a number to save that amount","যে নম্বর চাপবে, সেই পরিমাণ টাকা জমা হবে")
+                      textSize = 15f
+                      setPadding(dp(8), dp(12), dp(8), dp(12))
+                      setTextColor(textColor)
+                  })
+
+                  val grid = GridLayout(this).apply { columnCount = 5 }
+                  for (n in 1..365) {
+                      val done = data.contains(n.toString())
+                      val b = Button(this).apply {
+                          text = if (done) "✓$n" else "$n"
+                          textSize = 12f
+                          setPadding(0, 0, 0, 0)
+                          if (done) {
+                              setBackgroundColor(Color.rgb(35,155,90))
+                              setTextColor(Color.WHITE)
+                          }
+                          if (!done && dark) setTextColor(Color.WHITE)
+                          if (!done && dark) setBackgroundColor(Color.rgb(50,65,58))
+                          setOnClickListener { deposit(n) }
+                      }
+                      grid.addView(b, GridLayout.LayoutParams().apply {
+                          width = 0
+                          height = dp(52)
+                          columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                          setMargins(dp(2), dp(2), dp(2), dp(2))
+                      })
+                  }
+                  root.addView(grid)
+                  scroll.post { scroll.scrollTo(0, oldY) }
+              }
+
+              private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+              private fun ask(title: String, view: View?, ok: () -> Unit) {
+                  AlertDialog.Builder(this).setTitle(title).setView(view)
+                      .setPositiveButton("OK") { _, _ -> ok() }
+                      .setNegativeButton(label("Cancel","বাতিল"), null).show()
+              }
+
+              private fun pinInput() = EditText(this).apply {
+                  hint = "PIN"
+                  inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+              }
+
+              private fun hash(s: String) = MessageDigest.getInstance("SHA-256")
+                  .digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
+              private fun showLock() {
+                  val input = pinInput()
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(32), dp(120), dp(32), 0)
+                  }
+                  box.addView(input)
+                  box.addView(button(label("Unlock","খুলুন")) {
+                      if (hash(input.text.toString()) == prefs.getString("pin", null)) showHome()
+                      else toast(label("Wrong PIN","ভুল পিন"))
+                  })
+                  setContentView(box)
+              }
+
+              override fun onRestart() {
+                  super.onRestart()
+                  if (!picking && prefs.contains("pin")) recreate()
+              }
+
+              private fun setPin() {
+                  val input = pinInput()
+                  ask(label("New PIN (empty = off)","নতুন পিন (খালি রাখলে বন্ধ)"), input) {
+                      val p = input.text.toString()
+                      if (p.isEmpty()) prefs.edit().remove("pin").apply()
+                      else if (p.length >= 4) prefs.edit().putString("pin", hash(p)).apply()
+                      else toast(label("At least 4 digits","কমপক্ষে ৪ সংখ্যা"))
+                  }
+              }
+
+              private fun manage() {
+                  if (challenge == "My Savings") {
+                      toast(label("Default challenge can't be changed","মূল চ্যালেঞ্জ বদলানো যাবে না"))
+                      return
+                  }
+                  val input = EditText(this).apply { setText(challenge) }
+                  AlertDialog.Builder(this).setTitle(challenge).setView(input)
+                      .setPositiveButton(label("Rename","নাম বদলান")) { _, _ ->
+                          val name = input.text.toString().trim()
+                          if (name.isEmpty() || name in challenges()) toast(label("Choose another name","অন্য নাম দিন"))
+                          else move(name)
+                      }
+                      .setNegativeButton(label("Delete","মুছুন")) { _, _ ->
+                          ask(label("Delete permanently?","স্থায়ীভাবে মুছবেন?"), null) { move(null) }
+                      }
+                      .setNeutralButton(label("Cancel","বাতিল"), null).show()
+              }
+
+              private fun move(name: String?) {
+                  val old = challenge
+                  val e = prefs.edit()
+                  if (name != null) {
+                      e.putStringSet("deposits_$name", deposits())
+                      e.putString("order_$name", order().joinToString(","))
+                      for (n in 1..365) prefs.getString("date_${old}_$n", null)
+                          ?.let { e.putString("date_${name}_$n", it) }
+                  }
+                  for (n in 1..365) e.remove("date_${old}_$n")
+                  val all = challenges().apply { remove(old); if (name != null) add(name) }
+                  e.remove("deposits_$old").remove("order_$old").putStringSet("challenges", all).apply()
+                  challenge = "My Savings"
+                  openChallenge(name ?: "My Savings")
+              }
+
+              private fun chart() {
+                  val months = deposits().groupBy {
+                      prefs.getString("date_${challenge}_$it", null)?.take(7) ?: "?"
+                  }.mapValues { m -> m.value.sumOf { it.toInt() } }.toSortedMap()
+                  val box = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(20), dp(8), dp(20), dp(8))
+                  }
+                  val max = months.values.maxOrNull() ?: 1
+                  for ((month, sum) in months) {
+                      box.addView(TextView(this).apply { text = "$month: ${money(sum)}" })
+                      box.addView(View(this).apply { setBackgroundColor(Color.rgb(35,155,90)) },
+                          LinearLayout.LayoutParams(dp(240 * sum / max).coerceAtLeast(dp(4)), dp(16)))
+                  }
+                  AlertDialog.Builder(this).setTitle(label("Monthly Report","মাসিক রিপোর্ট"))
+                      .setView(ScrollView(this).apply { addView(box) })
+                      .setPositiveButton("OK", null).show()
+              }
+
+              private fun reminder() {
+                  if (Build.VERSION.SDK_INT >= 33)
+                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 3)
+                  fun save(min: Int) {
+                      prefs.edit().putInt("remind", min).apply()
+                      Reminder.schedule(this)
+                  }
+                  TimePickerDialog(this, { _, h, m -> save(h * 60 + m) }, 21, 0, false).apply {
+                      setButton(AlertDialog.BUTTON_NEUTRAL, label("Turn off","বন্ধ করুন")) { _, _ -> save(-1) }
+                  }.show()
+              }
+
+              private fun pick(action: String, code: Int) {
+                  picking = true
+                  startActivityForResult(Intent(action).apply {
+                      addCategory(Intent.CATEGORY_OPENABLE)
+                      type = if (code == 1) "application/json" else "*/*"
+                      putExtra(Intent.EXTRA_TITLE, "er-savings-backup.json")
+                  }, code)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  picking = false
+              }
+
+              override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+                  super.onActivityResult(code, result, data)
+                  val uri = data?.data ?: return
+                  if (result != RESULT_OK) return
+                  try {
+                      if (code == 1) {
+                          val json = JSONObject()
+                          for ((k, v) in prefs.all) if (k != "pin")
+                              json.put(k, if (v is Set<*>) JSONArray(v.toList()) else v)
+                          contentResolver.openOutputStream(uri, "wt")!!.use { it.write(json.toString().toByteArray()) }
+                          toast(label("Backup saved","ব্যাকআপ হয়েছে"))
+                      } else {
+                          val json = JSONObject(contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+                          require(json.keys().asSequence().any { it.startsWith("deposits_") })
+                          ask(label("Replace current data?","বর্তমান তথ্য বদলে যাবে, ঠিক আছে?"), null) { restore(json) }
+                      }
+                  } catch (e: Exception) {
+                      toast(label("Failed","ব্যর্থ হয়েছে"))
+                  }
+              }
+
+              private fun restore(json: JSONObject) {
+                  val pin = prefs.getString("pin", null)
+                  val e = prefs.edit().clear()
+                  if (pin != null) e.putString("pin", pin)
+                  for (k in json.keys()) when (val v = json.get(k)) {
+                      is JSONArray -> e.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
+                      is Boolean -> e.putBoolean(k, v)
+                      is Int -> e.putInt(k, v)
+                      is String -> e.putString(k, v)
+                  }
+                  e.apply()
+                  Reminder.schedule(this)
+                  recreate()
+              }
+
+              private fun deposit(n: Int) {
+                  val data = deposits()
+                  if (data.contains(n.toString())) {
+                      Toast.makeText(this, label("Already deposited","আগেই জমা হয়েছে"), Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle(label("Confirm Deposit","জমা নিশ্চিত করুন"))
+                      .setMessage("${money(n)} ${label("will be saved","জমা হবে")}")
+                      .setPositiveButton(label("Deposit","জমা দিন")) { _, _ ->
+                          data.add(n.toString())
+                          val history = order().apply { add(n.toString()) }
+                          val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                          prefs.edit()
+                              .putStringSet("deposits_$challenge", data)
+                              .putString("order_$challenge", history.joinToString(","))
+                              .putString("date_${challenge}_$n", today)
+                              .apply()
+                          showHome()
+                      }
+                      .setNegativeButton(label("Cancel","বাতিল"), null)
+                      .show()
+              }
+
+              private fun undo() {
+                  val data = deposits()
+                  val history = order()
+                  val last = history.lastOrNull { it in data }
+                      ?: data.maxByOrNull { it.toIntOrNull() ?: 0 }
+                  if (last == null) {
+                      Toast.makeText(this, label("No deposits","কোনো জমা নেই"), Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  data.remove(last)
+                  history.remove(last)
+                  prefs.edit()
+                      .putStringSet("deposits_$challenge", data)
+                      .putString("order_$challenge", history.joinToString(","))
+                      .remove("date_${challenge}_$last")
+                      .apply()
+                  showHome()
+              }
+
+              private fun showHistory() {
+                  val data = deposits().mapNotNull { it.toIntOrNull() }.sorted()
+                  val lines = data.joinToString("\n") {
+                      "${money(it)}   ${prefs.getString("date_${challenge}_$it", "")}"
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle(label("Savings History","জমার ইতিহাস"))
+                      .setMessage("${label("Total","মোট")}: ${money(data.sum())}\n\n$lines")
+                      .setPositiveButton("OK", null)
+                      .show()
+              }
+          }
+          EOF
+
+      - name: Restore signing key
+        env:
+          KEY_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          test -n "$KEY_BASE64" -a -n "$KEY_PASSWORD" || { echo "::error::Signing secrets missing"; exit 1; }
+          echo "$KEY_BASE64" | base64 -d > er.jks
+
+      - name: Build APK
+        env:
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: gradle assembleRelease
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ER-Brand-Savings-APK
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
